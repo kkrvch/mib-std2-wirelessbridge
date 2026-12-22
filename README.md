@@ -5,13 +5,12 @@
 # MIB STD2 WirelessBridge
 
 > [!WARNING]
-> **Experimental software. Use entirely at your own risk.** WirelessBridge patches
+> **Use entirely at your own risk.** WirelessBridge patches
 > and runs modified copies of your head unit's own services and edits its startup and
-> firewall configuration. It has had limited hardware testing and may leave the unit
-> misbehaving or require recovery. It is provided as is, without warranty of any kind,
-> and the authors accept no responsibility or liability for any damage to your unit,
-> vehicle, phone or data, or for any other consequence of using it. Only proceed if
-> you have a working recovery method and backups.
+> firewall configuration. It may leave the unit misbehaving or require recovery.
+> It is provided as is, without warranty of any kind, and the authors accept no responsibility
+> or liability for any damage to your unit, vehicle, phone or data, or for any other consequence
+> of using it. Only proceed if you have a working recovery method and backups.
 
 Wireless Android Auto for MIB2 STD2 (MST2) head units, built on the unit's original
 WirelessAdapter and SAL services. Setup runs on your computer in Docker, patches copies
