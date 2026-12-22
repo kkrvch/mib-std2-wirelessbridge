@@ -158,7 +158,8 @@
     ]
   },
   "gal_sha256": [
-    "b4fae78e25ebe8db87e972cfb9be1103df822f4441f2f5ff8e97a5fa5ca3a92c"
+    "b4fae78e25ebe8db87e972cfb9be1103df822f4441f2f5ff8e97a5fa5ca3a92c",
+    "c16540aed58dc6c7ee2c8db1308009e70ccd8f8bc86b488a78f2e67bf4da972a"
   ],
   "gal_reader_shape_sha256": "2fdd1b2b898cff9f0e762ec9f751799ef3737636738cf0a94e780e5f26736bb7",
   "gal_reader": {
