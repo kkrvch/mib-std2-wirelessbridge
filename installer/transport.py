@@ -1,3 +1,4 @@
+import os
 import re
 import socket
 import time
@@ -58,12 +59,23 @@ class Session:
     def __init__(self, host, port):
         self.sock = socket.create_connection((host, port), timeout=10)
         self.codec = TelnetCodec()
+        self.pace_input = os.environ.get("WAA_PACE_TELNET") == "1"
+        if self.pace_input:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def close(self):
         self.sock.close()
 
     def send(self, text):
-        self.sock.sendall(text.encode().replace(b"\xff", b"\xff\xff") + b"\r\n")
+        payload = text.encode().replace(b"\xff", b"\xff\xff") + b"\r\n"
+        if not self.pace_input:
+            self.sock.sendall(payload)
+            return
+        # This unit stalls on some commands sent as one burst over Wi-Fi.
+        for offset in range(0, len(payload), 24):
+            if offset:
+                time.sleep(0.045)
+            self.sock.sendall(payload[offset : offset + 24])
 
     def recv(self, timeout):
         self.sock.settimeout(timeout)
