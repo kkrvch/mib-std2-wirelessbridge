@@ -58,6 +58,7 @@ static int sal_adopt(void *p, int fd) {
     uint32_t ip = wifi_socket_peer(fd);
     if (waa_tcp_start_fd(waa_tcp_galmgr(), fd))
         return -2;
+    sal_prepared = 0; /* The stock receiver now owns the configuration. */
     if (ip && sal_fifo.wire.count < WC_QUEUE)
         wc_enqueue(&sal_fifo.wire, (struct wh_message){WH_PEER_IPV4, sal_control.generation, ip});
     return 0;
@@ -65,6 +66,25 @@ static int sal_adopt(void *p, int fd) {
 static void sal_close(void *p, int fd) {
     (void)p;
     ((fn_i1)A_CLOSE)(fd);
+}
+/* A cable can interrupt the interval between GAL preparation and TCP
+ * adoption. Keep the reservation until USB takes it or the cable leaves. */
+static void sal_release_preparation(void) {
+    if (!sal_prepared || g_start_busy != START_IDLE)
+        return;
+    void *gm = waa_tcp_galmgr();
+    if (waa_tcp_owner() != OWNER_NONE || sal_gal_state(gm) != 1) {
+        sal_prepared = 0;
+        return;
+    }
+    if (usb_active())
+        return;
+    unsigned empty[2] = {0, 0};
+    void *cfg = *(void **)((char *)gm + SAL_GAL_CONFIG);
+    if (cfg)
+        ((void (*)(void *, void *))SAL_CLEAR_CONFIG)(cfg, empty);
+    ((void (*)(void *, unsigned, unsigned))SAL_CHANGE_STATE)(gm, 1, 0);
+    sal_prepared = 0;
 }
 static void sal_stop(void *p) {
     (void)p;
@@ -74,15 +94,7 @@ static void sal_stop(void *p) {
         waa_tcp_abort(0);
         ((fn_ucs)A_UCS)(waa_tcp_galmgr(), 12);
     }
-    if (sal_prepared && waa_tcp_owner() == OWNER_NONE && !usb_active() &&
-        sal_gal_state(waa_tcp_galmgr()) == 1) {
-        void *gm = waa_tcp_galmgr();
-        unsigned empty[2] = {0, 0};
-        void *cfg = *(void **)((char *)gm + SAL_GAL_CONFIG);
-        if (cfg)
-            ((void (*)(void *, void *))SAL_CLEAR_CONFIG)(cfg, empty);
-        ((void (*)(void *, unsigned, unsigned))SAL_CHANGE_STATE)(gm, 1, 0);
-    }
+    sal_release_preparation();
     /* The stock teardown owns the active fd; never close it out from under GAL. */
     if (g_listen_fd >= 0) {
         ((fn_i1)A_CLOSE)(g_listen_fd);
@@ -138,12 +150,14 @@ void waa_tcp_pump(void *worker) {
             wh_cancel(&sal_control, now);
         }
     }
-    if (sal_control.cleaned && !sal_control.dirty && sal_control.link && !hmi_get(&hmi_user_stop) &&
+    if (sal_control.cleaned || sal_control.state == WH_STOPPING)
+        sal_release_preparation();
+    if (sal_control.cleaned && !sal_control.dirty && sal_control.link &&
         waa_tcp_owner() == OWNER_NONE && g_session_fd < 0 && g_start_busy == START_IDLE &&
-        !usb_active() && sal_gal_state(waa_tcp_galmgr()) == 0) {
+        sal_gal_state(waa_tcp_galmgr()) == 0) {
         if (hmi_get(&hmi_observed) == HMI_CLOSED)
             hmi_set(&hmi_desired, HMI_IDLE);
-        if (hmi_get(&hmi_observed) == HMI_IDLE) {
+        if (hmi_get(&hmi_observed) == HMI_IDLE && !usb_active()) {
             sal_prepared = sal_monitor = 0;
             wh_rearm(&sal_control);
         }
@@ -154,7 +168,8 @@ void waa_tcp_pump(void *worker) {
             goto stock;
         wh_ready(&sal_control, WAA_TCP_PORT, now);
     }
-    if (hmi_get(&hmi_abort) && sal_control.used)
+    if (sal_control.used &&
+        (hmi_get(&hmi_abort) || (sal_control.state == WH_TCP_WAIT && usb_active())))
         wh_cancel(&sal_control, now);
     wh_tick(&sal_control, now);
     if (sal_control.state == WH_TCP_WAIT) {
@@ -164,13 +179,22 @@ void waa_tcp_pump(void *worker) {
         else if (!qr_transient(qr_errno()))
             wh_cancel(&sal_control, now);
     }
-    if (sal_control.state == WH_SESSION && sal_gal_state(waa_tcp_galmgr()) == 9)
+    int owner = waa_tcp_owner();
+    if (sal_control.state == WH_SESSION && owner == OWNER_TCP &&
+        sal_gal_state(waa_tcp_galmgr()) == 9)
         hmi_set(&hmi_desired, HMI_STARTED);
+    /* USB can claim GAL between TCP destruction and the HMI removal ack.
+     * Its nonzero GAL state belongs to USB. Finish wireless teardown now,
+     * but keep rearm gated on an idle, unowned GAL above. */
     if ((sal_control.state == WH_STOPPING || sal_control.state == WH_SESSION) &&
-        waa_tcp_owner() == OWNER_NONE && g_session_fd < 0 && g_start_busy == START_IDLE) {
+        owner != OWNER_TCP && g_session_fd < 0 && g_start_busy == START_IDLE) {
         hmi_set(&hmi_desired, HMI_CLOSED);
-        if (sal_gal_state(waa_tcp_galmgr()) == 0 && hmi_get(&hmi_observed) == HMI_CLOSED)
-            wh_cleaned(&sal_control);
+        unsigned gal = sal_gal_state(waa_tcp_galmgr());
+        int usb_claimed = owner == OWNER_USB || (gal == 1 && sal_prepared && usb_active());
+        if ((usb_claimed || gal == 0) && hmi_get(&hmi_observed) == HMI_CLOSED) {
+            unsigned stopped = hmi_get(&hmi_user_stop);
+            wh_cleaned(&sal_control, stopped == UINT32_MAX ? (now ? now : 1) : stopped);
+        }
     }
     fc_flush(&sal_fifo);
 stock:

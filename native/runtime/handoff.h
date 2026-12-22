@@ -41,6 +41,8 @@ struct wh {
     struct wh_ops ops;
     uint32_t state, generation, deadline, timeout, port;
     uint8_t sal, phone, used, link, accepted, stop_sent, dirty, cleaned;
+    uint32_t spp_opened_at;
+    uint8_t wait_new_spp; /* WA only, survives READY until a fresh radio CONNECT */
 };
 void wh_init(struct wh *, int sal, const struct wh_ops *, uint32_t timeout);
 void wh_ready(struct wh *, uint16_t port, uint32_t now);
@@ -51,6 +53,7 @@ void wh_boot_done(struct wh *, uint32_t now);
 void wh_accept(struct wh *, int fd, uint32_t now);
 void wh_cancel(struct wh *, uint32_t now);
 void wh_link_lost(struct wh *, uint32_t now);
-void wh_cleaned(struct wh *);
+/* WH_TORNDOWN carries the monotonic time of manual disconnect, zero for automatic retry. */
+void wh_cleaned(struct wh *, uint32_t user_stop_at);
 int wh_rearm(struct wh *);
 #endif

@@ -17,7 +17,7 @@ static int valid(struct wh_message m) {
         return 0;
     if (m.kind == WH_READY)
         return m.value && m.value <= 65535;
-    return m.generation != 0 && m.value == 0;
+    return m.generation != 0 && (m.kind == WH_TORNDOWN || m.value == 0);
 }
 void wc_init(struct wc *c) { *c = (struct wc){0}; }
 int wc_enqueue(struct wc *c, struct wh_message m) {

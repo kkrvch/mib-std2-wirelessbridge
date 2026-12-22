@@ -391,6 +391,8 @@ void waa_wa_pump(void) {
             wa_spp_disconnect_pending = 0;
             if (!waa_spp_open(HL_OF(wa_handler), wa_instance)) {
                 wa_phone_seen = 1;
+                wa_control.spp_opened_at = wa_now;
+                wa_control.wait_new_spp = 0;
                 if (wa_control.used) {
                     wa_next_channel = 1;
                     /* SPP is a bootstrap channel, not the accepted TCP session's
@@ -417,7 +419,8 @@ void waa_wa_pump(void) {
     /* SAL prepares HMI/GAL on WH_START. Check AP first, keeping heartbeats
      * and Bluetooth dispatch alive without starting a new generation. */
     if (wa_control.state == WH_READY_STATE && wa_phone_seen && wa_uuid_ok && !wa_uuid_pending &&
-        !wa_spp_disconnect_pending && (int32_t)(wa_now - wa_retry_after) >= 0 && wa_ap_ready()) {
+        !wa_spp_disconnect_pending && !wa_control.wait_new_spp &&
+        (int32_t)(wa_now - wa_retry_after) >= 0 && wa_ap_ready()) {
         if (wa_next_channel) {
             /* No new generation has transmitted yet. Discard the preceding bootstrap
              * byte queue before sending a fresh WifiStartRequest on this channel. */

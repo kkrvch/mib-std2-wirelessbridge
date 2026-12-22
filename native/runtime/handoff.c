@@ -123,6 +123,9 @@ void wh_receive(struct wh *s, struct wh_message m, uint32_t now) {
     }
     if (m.kind == WH_TORNDOWN && !s->sal) {
         s->cleaned = 1;
+        /* SPP may have reopened either before the stop or while SAL was
+         * cleaning up. Only a channel opened after the stop can resume. */
+        s->wait_new_spp = m.value && (int32_t)(s->spp_opened_at - m.value) <= 0;
         if (s->state == WH_SESSION)
             s->state = WH_DONE;
         else
@@ -185,11 +188,11 @@ void wh_link_lost(struct wh *s, uint32_t now) {
     s->link = 0;
     stop(s, now);
 }
-void wh_cleaned(struct wh *s) {
+void wh_cleaned(struct wh *s, uint32_t user_stop_at) {
     if (!s->sal || (s->state != WH_STOPPING && s->state != WH_SESSION))
         return;
     int success = s->state == WH_SESSION;
-    if (s->generation && s->link && emit(s, WH_TORNDOWN, 0))
+    if (s->generation && s->link && emit(s, WH_TORNDOWN, user_stop_at))
         success = 0;
     s->cleaned = 1;
     s->state = success ? WH_DONE : WH_ERROR;

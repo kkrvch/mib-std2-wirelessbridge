@@ -25,6 +25,8 @@ struct hmi_vector {
 static unsigned hmi_user_stop;
 static unsigned hmi_desired, hmi_observed, hmi_abort, hmi_known, hmi_physical;
 static unsigned hmi_published, hmi_strings_initialized;
+/* Only the HMI worker reads or writes the deferred physical AA request. */
+static unsigned hmi_usb_pending, hmi_usb_id;
 static void *hmi_listener;
 static unsigned hmi_name, hmi_address;
 static int hmi_name_refs = 1, hmi_address_refs = 1, hmi_device_refs = 1, hmi_vector_refs = 1,
@@ -39,6 +41,13 @@ _Static_assert(sizeof(struct hmi_device) == SAL_HMI_DEVICE_SIZE,
                "DSI Device size differs from profile");
 static unsigned hmi_get(unsigned *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static void hmi_set(unsigned *p, unsigned v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+static void *hmi_object(void *worker) {
+    void *object = *(void **)((char *)worker + SAL_HMI_OBJECT);
+    if (!object || *(unsigned *)object != SAL_HMI_VTABLE ||
+        (char *)object + SAL_HMI_LISTENER != hmi_listener)
+        return 0;
+    return object;
+}
 static void hmi_publish(void *listener, struct hmi_sp *list, unsigned valid) {
     ((void (*)(void *, void *, unsigned))SAL_HMI_DISCOVERED)(listener, list, valid);
 }
@@ -50,6 +59,8 @@ static void hmi_state(void *object, unsigned state) {
 void waa_hmi_discovered(void *listener, struct hmi_sp *list, unsigned valid) {
     struct hmi_vector *v = list ? list->p : 0;
     unsigned present = !v || v->begin != v->end;
+    if (!v || !present || valid != 1 || listener != hmi_listener)
+        hmi_usb_pending = 0;
     hmi_listener = listener;
     hmi_set(&hmi_physical, present);
     hmi_set(&hmi_known, valid == 1);
@@ -65,19 +76,34 @@ void waa_hmi_connect(void *object, unsigned id, unsigned method) {
             hmi_set(&hmi_abort, 1);
         return;
     }
-    if (hmi_published)
+    hmi_usb_pending = 0;
+    if (hmi_published || waa_tcp_owner() == OWNER_TCP) {
         hmi_set(&hmi_abort, 1);
+        /* The USB CONNECTED transition is rejected while TCP owns GAL.
+         * Delay the stock request itself, never replay a transport callback. */
+        if (method == 8 && hmi_get(&hmi_known) && waa_tcp_owner() == OWNER_TCP) {
+            hmi_usb_id = id;
+            hmi_usb_pending = 1;
+            return;
+        }
+    }
     ((void (*)(void *, unsigned, unsigned))SAL_HMI_CONNECT)(object, id, method);
 }
 void waa_hmi_disconnect(void *object, unsigned id) {
     if (id == HMI_WAA_ID) {
         /* HMI may echo our own disconnection while removing the device. */
-        if (hmi_get(&hmi_desired) != HMI_CLOSED) {
-            hmi_set(&hmi_user_stop, 1);
+        unsigned desired = hmi_get(&hmi_desired);
+        if (hmi_published && (desired == HMI_CONNECTED || desired == HMI_STARTED)) {
+            /* WA and SAL use the same QNX monotonic clock. Keep zero for
+             * automatic retries and let the GAL owner handle clock failure. */
+            uint32_t now;
+            hmi_set(&hmi_user_stop, qr_now(&now) ? UINT32_MAX : (now ? now : 1));
             hmi_set(&hmi_abort, 1);
         }
         return;
     }
+    if (hmi_usb_pending && id == hmi_usb_id)
+        hmi_usb_pending = 0;
     ((void (*)(void *, unsigned))SAL_HMI_DISCONNECT)(object, id);
 }
 void waa_hmi_worker(void *worker) {
@@ -85,9 +111,20 @@ void waa_hmi_worker(void *worker) {
      * 500 ms. This hook belongs to the virtual handleTimeout slot instead. */
     ((void (*)(void *))A_HANDLETIMEOUT)(worker);
     unsigned desired = hmi_get(&hmi_desired), observed = hmi_get(&hmi_observed);
+    if (hmi_usb_pending && waa_tcp_owner() == OWNER_USB)
+        hmi_usb_pending = 0;
     if (desired == HMI_IDLE) {
+        if (hmi_usb_pending && observed == HMI_CLOSED) {
+            /* GAL has acknowledged teardown. Resolve the current HMI object
+             * on this thread instead of borrowing the old callback pointer. */
+            void *object = hmi_object(worker);
+            hmi_usb_pending = 0;
+            if (object && (hmi_get(&hmi_physical) || usb_active()) && waa_tcp_owner() == OWNER_NONE)
+                ((void (*)(void *, unsigned, unsigned))SAL_HMI_CONNECT)(object, hmi_usb_id, 8);
+        }
         if (observed == HMI_CLOSED && !hmi_published && !hmi_get(&hmi_physical) &&
             hmi_get(&hmi_known)) {
+            hmi_set(&hmi_user_stop, 0);
             hmi_set(&hmi_abort, 0);
             hmi_set(&hmi_observed, HMI_IDLE);
         }
@@ -99,9 +136,8 @@ void waa_hmi_worker(void *worker) {
         hmi_set(&hmi_observed, HMI_CLOSED);
         return;
     }
-    void *object = *(void **)((char *)worker + SAL_HMI_OBJECT);
-    if (!object || *(unsigned *)object != SAL_HMI_VTABLE ||
-        (char *)object + SAL_HMI_LISTENER != hmi_listener) {
+    void *object = hmi_object(worker);
+    if (!object) {
         hmi_set(&hmi_abort, 1);
         return;
     }
