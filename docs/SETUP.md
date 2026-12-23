@@ -86,6 +86,36 @@ server reply failure. To remove the Windows rule later:
 Remove-NetFirewallRule -Name 'WirelessBridge-ActiveFTP'
 ```
 
+### Optional Wi-Fi transport workarounds
+
+If commands or FTP transfers stall over the MIB access point even with the
+ports open, two opt-in environment variables can be set before running setup:
+
+- `WAA_PACE_TELNET=1` sends terminal input in short, paced chunks.
+- `WAA_FTP_CLIENT_ADDRESS` specifies the computer's IPv4 address on the MIB
+  network (not the MIB address or the container address). This skips FTP
+  `STAT` address discovery. If the active download probe succeeds, all file
+  downloads, including empty files, use active FTP; setup waits for a free
+  data port if all 32 ports are cooling down (up to 120 seconds).
+
+For example, on Windows (PowerShell):
+
+```powershell
+$env:WAA_PACE_TELNET = '1'
+$env:WAA_FTP_CLIENT_ADDRESS = '192.168.2.10' # replace with your computer's IPv4
+.\setup.bat
+```
+
+On macOS or Linux:
+
+```sh
+WAA_PACE_TELNET=1 WAA_FTP_CLIENT_ADDRESS=192.168.2.10 ./setup.sh
+```
+
+Replace the example IP with the actual computer address. Both launchers
+forward the variables to Docker. Leave them unset on unaffected connections.
+An unsuccessful active probe still falls back to passive FTP as before.
+
 After connecting, setup shows what is on the unit: the firmware profile, the installed
 version and whether it is running or waits for a reboot, next to the version of this
 checkout. The installed version is the `git describe` of the checkout that installed

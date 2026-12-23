@@ -5,6 +5,7 @@ import gzip
 import io
 import ipaddress
 import json
+import os
 import re
 import shlex
 import socket
@@ -63,25 +64,35 @@ def quote(path):
     return shlex.quote(path)
 
 
-def data_port():
-    """A published data port idle for PORT_COOLDOWN, then marked used; else None."""
-    now = time.time()
-    try:
-        used = {
-            int(port): float(at)
-            for port, at in json.loads(PORT_LOG.read_text()).items()
-        }
-    except (OSError, ValueError, TypeError, AttributeError):
-        used = {}
-    used = {port: at for port, at in used.items() if 0 <= now - at < PORT_COOLDOWN}
-    port = next((p for p in DATA_PORTS if p not in used), None)
-    if port:
-        used[port] = now
+def data_port(*, wait=False):
+    """Reserve an idle active FTP port, optionally waiting out its cooldown."""
+    while True:
+        now = time.time()
         try:
-            PORT_LOG.write_text(json.dumps(used))
-        except OSError:
-            pass
-    return port
+            used = {
+                int(port): float(at)
+                for port, at in json.loads(PORT_LOG.read_text()).items()
+            }
+        except (OSError, ValueError, TypeError, AttributeError):
+            used = {}
+        used = {
+            port: at
+            for port, at in used.items()
+            if port in DATA_PORTS and 0 <= now - at < PORT_COOLDOWN
+        }
+        port = next((p for p in DATA_PORTS if p not in used), None)
+        if port:
+            used[port] = now
+            try:
+                PORT_LOG.write_text(json.dumps(used))
+            except OSError:
+                pass
+            return port
+        if not wait:
+            return None
+        delay = PORT_COOLDOWN - (now - min(used.values()))
+        detail(f"FTP: waiting {delay:.1f}s for an active data port")
+        time.sleep(delay)
 
 
 class Device:
@@ -132,15 +143,18 @@ class Device:
         try:
             # STAT is optional too: some servers never finish its reply.
             self.ftp.sock.settimeout(10)
-            with connection_stage("FTP: STAT (discover client address)"):
-                found = re.search(r"Connected to (\S+)", self.ftp.sendcmd("STAT"))
-            try:
-                self.client = str(ipaddress.IPv4Address(found[1] if found else ""))
-            except ValueError:
-                self.ftp.sock.settimeout(60)
-                warning("FTP: STAT has no client IPv4 address; using passive mode")
-                return False
-            port = data_port()
+            if client_address := os.environ.get("WAA_FTP_CLIENT_ADDRESS"):
+                self.client = str(ipaddress.IPv4Address(client_address))
+            else:
+                with connection_stage("FTP: STAT (discover client address)"):
+                    found = re.search(r"Connected to (\S+)", self.ftp.sendcmd("STAT"))
+                try:
+                    self.client = str(ipaddress.IPv4Address(found[1] if found else ""))
+                except ValueError:
+                    self.ftp.sock.settimeout(60)
+                    warning("FTP: STAT has no client IPv4 address; using passive mode")
+                    return False
+            port = data_port(wait=bool(client_address))
             if port:
                 probe = REMOTE["pf.conf"]
                 data = bytearray()
@@ -229,6 +243,15 @@ class Device:
         finally:
             self.command("rm -f " + q)
 
+    def command_output(self, command):
+        # Larger responses can stall on this Wi-Fi link even when a command
+        # arrived on the terminal. Keep its output and exit status intact.
+        if os.environ.get("WAA_FTP_CLIENT_ADDRESS") and self.active:
+            output, status = self.capture_command(command)
+            require(status == 0, "Device command failed: " + command)
+            return output
+        return self.command(command)
+
     def exists(self, path):
         q = quote(path)
         _, rc = read_command(self.session, "test -e " + q + " || test -L " + q)
@@ -269,7 +292,14 @@ class Device:
             data.extend(chunk)
             transfer(len(data), expected)
 
-        port = self.active and expected > ACTIVE_MINIMUM and data_port()
+        # On connections that need explicit FTP routing, even empty passive
+        # transfers can stall. Once the active probe succeeds, wait for a port
+        # rather than falling back to passive mode when the pool is exhausted.
+        explicit_active = bool(os.environ.get("WAA_FTP_CLIENT_ADDRESS"))
+        if self.active and explicit_active:
+            port = data_port(wait=True)
+        else:
+            port = self.active and expected > ACTIVE_MINIMUM and data_port()
         if port:
             self._retrieve_active(path, received, port)
         else:
@@ -462,10 +492,10 @@ class Device:
             self.command("rm " + quote(path) + " && sync")
 
     def processes(self):
-        return self.command("pidin ar")
+        return self.command_output("pidin ar")
 
     def space(self, path, minimum):
-        output = self.command("df -kP " + quote(path)).decode("ascii")
+        output = self.command_output("df -kP " + quote(path)).decode("ascii")
         rows = re.findall(r"(?m)^\S+\s+\d+\s+\d+\s+(\d+)\s+\d+%\s+\S+\s*$", output)
         require(
             len(rows) == 1 and int(rows[0]) * 1024 >= minimum,
@@ -492,7 +522,7 @@ class Device:
         # QNX's write-open probe can report ENOENT on its read-only namespace.
         # df -g exposes statvfs flags directly; ST_RDONLY is bit zero.
         self.attrs(REMOTE["startup"])
-        data = self.command("LC_ALL=C df -g /").decode("ascii")
+        data = self.command_output("LC_ALL=C df -g /").decode("ascii")
         flags = re.findall(r"(?m)^\s*Flags\s*:\s*([0-9a-fA-F]+)\s+\[[^\]]*\]\s*$", data)
         require(
             len(flags) == 1
@@ -516,7 +546,7 @@ class Device:
             # nocreat must be cleared temporarily to publish startup/PF files.
             if flags & bit and (bit != 32 or mode == "ro" or restore):
                 options.append(option)
-        mounts = self.command("mount").decode("ascii")
+        mounts = self.command_output("mount").decode("ascii")
         require(
             len(re.findall(r"(?m)^\S*/hd0t177 on / type qnx6\s*$", mounts)) == 1,
             "Unexpected root filesystem",

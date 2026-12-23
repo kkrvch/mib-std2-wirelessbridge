@@ -81,6 +81,7 @@ try {
     $notices = Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md'
     $dockerArgs += @('-v', "${notices}:/app/THIRD_PARTY_NOTICES.md:ro",
         '-p', '41000-41031:41000-41031',
+        '-e', 'WAA_PACE_TELNET', '-e', 'WAA_FTP_CLIENT_ADDRESS',
         '-e', "WAA_VERSION=$version", '-e', "WAA_GATEWAY=$gateway", $image)
     $dockerArgs += $installerArgs
     $ErrorActionPreference = 'Continue'
