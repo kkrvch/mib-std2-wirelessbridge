@@ -64,25 +64,35 @@ def quote(path):
     return shlex.quote(path)
 
 
-def data_port():
-    """A published data port idle for PORT_COOLDOWN, then marked used; else None."""
-    now = time.time()
-    try:
-        used = {
-            int(port): float(at)
-            for port, at in json.loads(PORT_LOG.read_text()).items()
-        }
-    except (OSError, ValueError, TypeError, AttributeError):
-        used = {}
-    used = {port: at for port, at in used.items() if 0 <= now - at < PORT_COOLDOWN}
-    port = next((p for p in DATA_PORTS if p not in used), None)
-    if port:
-        used[port] = now
+def data_port(*, wait=False):
+    """Reserve an idle active FTP port, optionally waiting out its cooldown."""
+    while True:
+        now = time.time()
         try:
-            PORT_LOG.write_text(json.dumps(used))
-        except OSError:
-            pass
-    return port
+            used = {
+                int(port): float(at)
+                for port, at in json.loads(PORT_LOG.read_text()).items()
+            }
+        except (OSError, ValueError, TypeError, AttributeError):
+            used = {}
+        used = {
+            port: at
+            for port, at in used.items()
+            if port in DATA_PORTS and 0 <= now - at < PORT_COOLDOWN
+        }
+        port = next((p for p in DATA_PORTS if p not in used), None)
+        if port:
+            used[port] = now
+            try:
+                PORT_LOG.write_text(json.dumps(used))
+            except OSError:
+                pass
+            return port
+        if not wait:
+            return None
+        delay = PORT_COOLDOWN - (now - min(used.values()))
+        detail(f"FTP: waiting {delay:.1f}s for an active data port")
+        time.sleep(delay)
 
 
 class Device:
@@ -144,7 +154,7 @@ class Device:
                     self.ftp.sock.settimeout(60)
                     warning("FTP: STAT has no client IPv4 address; using passive mode")
                     return False
-            port = data_port()
+            port = data_port(wait=bool(client_address))
             if port:
                 probe = REMOTE["pf.conf"]
                 data = bytearray()
@@ -282,10 +292,14 @@ class Device:
             data.extend(chunk)
             transfer(len(data), expected)
 
-        # On connections that need explicit FTP routing, even a passive
-        # transfer of a small file can stall before receiving its first byte.
-        minimum = 0 if os.environ.get("WAA_FTP_CLIENT_ADDRESS") else ACTIVE_MINIMUM
-        port = self.active and expected > minimum and data_port()
+        # On connections that need explicit FTP routing, even empty passive
+        # transfers can stall. Once the active probe succeeds, wait for a port
+        # rather than falling back to passive mode when the pool is exhausted.
+        explicit_active = bool(os.environ.get("WAA_FTP_CLIENT_ADDRESS"))
+        if self.active and explicit_active:
+            port = data_port(wait=True)
+        else:
+            port = self.active and expected > ACTIVE_MINIMUM and data_port()
         if port:
             self._retrieve_active(path, received, port)
         else:

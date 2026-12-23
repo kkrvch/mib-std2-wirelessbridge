@@ -77,4 +77,5 @@ exec docker run --rm -i $tty --read-only --tmpfs /tmp -v "$PWD/local:/app/local"
     -v "$PWD/profiles:/app/profiles:ro" \
     -v "$PWD/THIRD_PARTY_NOTICES.md:/app/THIRD_PARTY_NOTICES.md:ro" \
     -p 41000-41031:41000-41031 -e WAA_VERSION="$version" -e WAA_GATEWAY="$gateway" \
+    -e WAA_PACE_TELNET -e WAA_FTP_CLIENT_ADDRESS \
     "$image" "$@"
